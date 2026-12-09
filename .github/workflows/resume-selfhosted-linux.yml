@@ -47,11 +47,11 @@ jobs:
                   test "$actual" -eq "$EXPECTED_BASE_TILES"
                   echo "Preserving $actual existing base tiles for $RELEASE_ID"
                   echo "STATE_DIR=$GITHUB_WORKSPACE/public/.resume-state/$RELEASE_ID" >> "$GITHUB_ENV"
-            - uses: actions/checkout@v4
+            - uses: actions/checkout@v7
               with:
                   clean: false
                   fetch-depth: 0
-            - uses: actions/setup-node@v4
+            - uses: actions/setup-node@v7
               with:
                   node-version: 24
             - name: Validate prepared dependencies and configured credentials
@@ -94,6 +94,10 @@ jobs:
             - name: Package and split archive into parts smaller than 2 GB
               run: |
                   set -euo pipefail
+                  if [[ -f "$STATE_DIR/release.complete" ]]; then
+                      echo "Release assets already published for $RELEASE_ID; skipping local packaging."
+                      exit 0
+                  fi
                   if [[ ! -f "$STATE_DIR/archive.complete" ]]; then
                       rm -f -- "$STATE_DIR"/tiles.tar.gz.part.* "$STATE_DIR/tiles.sha256"
                       tar --no-xattrs -C public/tiles -cf - . |
@@ -108,7 +112,14 @@ jobs:
             - name: Upload release assets without publishing an incomplete snapshot
               env:
                   GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-              run: bash scripts/upload_snapshot_assets.sh
+              run: |
+                  set -euo pipefail
+                  if [[ -f "$STATE_DIR/release.complete" ]]; then
+                      echo "Release assets already published for $RELEASE_ID; skipping asset upload."
+                      exit 0
+                  fi
+                  bash scripts/upload_snapshot_assets.sh
+                  touch "$STATE_DIR/release.complete"
             - name: Upload all tiles to the preserved S3 prefix
               env:
                   S3_BUCKET_NAME: ${{ secrets.S3_BUCKET_NAME }}
@@ -128,7 +139,13 @@ jobs:
             - name: Publish the verified release
               env:
                   GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-              run: gh release edit "$RELEASE_ID" --target "$RELEASE_TARGET" --draft=false --prerelease --repo "$GITHUB_REPOSITORY"
+              run: |
+                  set -euo pipefail
+                  if [[ "$(gh release view "$RELEASE_ID" --repo "$GITHUB_REPOSITORY" --json isDraft --jq .isDraft)" == "true" ]]; then
+                      gh release edit "$RELEASE_ID" --target "$RELEASE_TARGET" --draft=false --prerelease --repo "$GITHUB_REPOSITORY"
+                  else
+                      echo "Release $RELEASE_ID is already published."
+                  fi
             - name: Update and commit snapshots.json only after successful uploads
               run: |
                   set -euo pipefail

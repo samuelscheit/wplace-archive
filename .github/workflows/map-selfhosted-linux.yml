@@ -43,13 +43,14 @@ jobs:
                           exit 1
                       fi
                   done
-            - uses: actions/checkout@v4
+            - uses: actions/checkout@v7
             - name: Create Release ID
               run: |
                   RELEASE_ID="world-$(date -u +%Y-%m-%dT%H-%M-%S.%3NZ)"
                   echo "RELEASE_ID=$RELEASE_ID" >> "$GITHUB_ENV"
+                  echo "STATE_DIR=$GITHUB_WORKSPACE/public/.resume-state/$RELEASE_ID" >> "$GITHUB_ENV"
                   echo "Release ID: $RELEASE_ID"
-            - uses: actions/setup-node@v4
+            - uses: actions/setup-node@v7
               with:
                   node-version: 24
             - run: npm ci
@@ -62,6 +63,7 @@ jobs:
                       --start-y=${{ github.event.inputs.start_y || '0' }} \
                       --width=${{ github.event.inputs.width || '2048' }} \
                       --height=${{ github.event.inputs.height || '2048' }}
+                  mkdir -p "$STATE_DIR"
               env:
                   WPLACE_IPV6_SUBNET: ${{ secrets.WPLACE_IPV6_SUBNET }}
                   WPLACE_ARCHIVE_RPS: ${{ vars.WPLACE_ARCHIVE_RPS || '1000' }}
@@ -72,7 +74,9 @@ jobs:
                   python3 -m venv .venv
                   ./.venv/bin/python -m pip install --upgrade pip
                   ./.venv/bin/python -m pip install "pyvips[binary]" tqdm
-            - run: ./.venv/bin/python scripts/vips.py
+            - run: |
+                  ./.venv/bin/python scripts/vips.py
+                  touch "$STATE_DIR/pyramid.complete"
             - run: tar -czf tiles.tar.gz  --no-xattrs -C public/tiles .
             - name: Split archive into <2GB parts
               run: |
@@ -82,7 +86,9 @@ jobs:
                   echo "Generated parts:" && ls -lh tiles.tar.gz.part.*
             - name: Upload release assets
               continue-on-error: true
-              run: echo "" | gh release create ${{ env.RELEASE_ID }} -p --repo samuelscheit/wplace-archive -t ${{ env.RELEASE_ID }} tiles.tar.gz.part.* --notes-file -
+              run: |
+                  echo "" | gh release create ${{ env.RELEASE_ID }} -p --repo samuelscheit/wplace-archive -t ${{ env.RELEASE_ID }} tiles.tar.gz.part.* --notes-file -
+                  touch "$STATE_DIR/release.complete"
               env:
                   GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
             - name: Clean up local release archive
@@ -95,6 +101,8 @@ jobs:
                   S3_SECRET_KEY: ${{ secrets.S3_SECRET_KEY }}
                   S3_REGION: ${{ secrets.S3_REGION }}
                   S3_ENDPOINT: ${{ secrets.S3_ENDPOINT }}
+                  S3_UPLOAD_CONCURRENCY: "64"
+                  AWS_MAX_ATTEMPTS: "10"
             - name: Update snapshots.json
               run: node scripts/update_snapshots.js ${{ env.RELEASE_ID }}
             - name: Commit and push changes
@@ -107,3 +115,4 @@ jobs:
                   git config pull.rebase false
                   git pull
                   git push
+                  touch "$STATE_DIR/snapshot.complete"
